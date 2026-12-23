@@ -3,6 +3,33 @@
 All notable changes to VeilBPF are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.1.0] - 2026-12-23
+
+### Added
+
+- `veilbpf run` (alias `quick`): parameterized low-trace mode driven entirely
+  by command-line options (`--comm`, `--pid`, `--name`, `--port`,
+  `--children/--no-children`, `--hide-self/--no-hide-self`,
+  `--pin/--no-pin`, `--no-lsm`, `--force-legacy`).
+- Low-trace defaults for `run`: no config file, no systemd/grub changes, no
+  log files, and bpffs pinning off unless `--pin` is passed.
+- `-d/--background` startup with startup-success pipe handshake and PID
+  reporting.
+- `--ephemeral`: re-exec from an anonymous `memfd` (`memfd_create` +
+  `execveat(AT_EMPTY_PATH)`), so the running process has no on-disk exe path.
+- `--self-delete`: unlink the on-disk executable after hiding is active.
+- `--pidfile PATH` / `--no-pidfile`, and matching `--pidfile` support on
+  `stop` and `status`.
+- `--quiet` and `--pin-dir` options for `run`.
+- `release.yml` workflow: on `v*` tags, build the static binary and publish a
+  GitHub release with `veilbpf-linux-amd64-static` and `SHA256SUMS`.
+
+### Changed
+
+- Daemon core refactored to support both config-file mode and in-memory
+  parameterized config; `SIGHUP` reloads are ignored in `run` mode.
+- Version bumped to 1.1.0.
+
 ## [1.0.0] - 2026-12-23
 
 Initial public release (renamed from the internal `hideme` prototype).

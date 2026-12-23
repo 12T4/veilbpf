@@ -415,7 +415,7 @@ int cmd_uninstall(bool purge, bool restore_grub_cfg)
 
 		run_cmd(reload);
 	}
-	cmd_stop();
+	cmd_stop(NULL);
 	loader_cleanup_pins(VEILBPF_PIN_DIR);
 	snprintf(bin, sizeof(bin), "%s/veilbpf", VEILBPF_BINDIR);
 	if (unlink(bin) == 0)

@@ -107,3 +107,29 @@ The LSM object (`bpf/veilbpf_lsm.bpf.c`) uses `bpf_d_path()` and CO-RE from
 appends `bpf` (preserving distribution-specific order), edits
 `/etc/default/grub` (backing it up first), and runs `update-grub` or
 `grub2-mkconfig` with the right output path for common distributions.
+
+## Low-trace parameterized mode (`veilbpf run`)
+
+`run` builds a `veilbpf_config` directly from command-line options and calls
+the shared daemon loop with `conf_path = NULL`. It never reads or writes a
+config file, never touches systemd or grub, and defaults `pin = 0` so no
+objects are left in bpffs unless `--pin` is given.
+
+Low-footprint stages, in order:
+
+1. `--ephemeral`: copy `/proc/self/exe` into `memfd_create("veilbpf", ...)`
+   and `execveat(fd, "", argv, envp, AT_EMPTY_PATH)` with
+   `VEILBPF_MEMFD_CHILD=1`. The same PID re-runs `cmd_run`; the process image
+   is now an anonymous memfd. If `--self-delete` is also set, the original
+   resolved executable path is passed through `VEILBPF_SELF_DELETE`.
+2. `-d/--background`: `pipe()` + `fork()`; the child `setsid()`s and keeps the
+   pipe write end, the parent blocks until the child writes `'1'` after the
+   loader, PID resolution and pidfile/self-delete steps are complete. Stdio of
+   the child is redirected to `/dev/null` only after that notification.
+3. `daemon_run()` shares the normal signal loop (SIGHUP/SIGTERM/SIGINT). In
+   `run` mode SIGHUP is ignored because there is no config path to reload.
+
+`daemon_run()` takes a `daemon_opts` struct (`conf_path`, `pidfile`,
+`self_delete`, `notify_fd`, `detach_io`, `quiet`, `low_trace`) so config-file
+mode and run mode share all loader/daemon cleanup paths.
+

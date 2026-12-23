@@ -28,6 +28,7 @@ jobs:
         run: |
           ./veilbpf version
           ./veilbpf help
+          ./veilbpf run --help >/dev/null
           ./veilbpf doctor
 
       - name: Check compat program sizes (<4096 instructions)

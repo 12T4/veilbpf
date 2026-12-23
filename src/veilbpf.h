@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <limits.h>
 
-#define VEILBPF_VERSION "1.0.0"
+#define VEILBPF_VERSION "1.1.0"
 #define VEILBPF_PIN_DIR "/sys/fs/bpf/veilbpf"
 #define VEILBPF_PIDFILE "/run/veilbpf.pid"
 #define VEILBPF_CONF_DEFAULT "/etc/veilbpf/veilbpf.conf"
@@ -45,6 +45,7 @@ struct veilbpf_loader;
 
 /* config.c */
 void cfg_defaults(struct veilbpf_config *cfg);
+int cfg_assign(struct veilbpf_config *cfg, const char *key, char *val);
 int cfg_load(struct veilbpf_config *cfg, const char *path);
 int cfg_write_template(const char *path);
 
@@ -66,8 +67,9 @@ int loader_pin_paths(int *fds, char paths[][PATH_MAX], int max);
 /* daemon.c */
 int cmd_daemon(const char *conf_path, bool force_legacy, bool no_lsm,
 	       bool no_pin, bool verbose);
-int cmd_stop(void);
-int cmd_status(const char *conf_path);
+int cmd_run(int argc, char **argv);
+int cmd_stop(const char *pidfile);
+int cmd_status(const char *conf_path, const char *pidfile);
 
 /* install.c */
 int cmd_install(const char *conf_src);

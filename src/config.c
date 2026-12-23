@@ -93,6 +93,30 @@ static int add_port(char *tok, void *arg)
 	return 0;
 }
 
+int cfg_assign(struct veilbpf_config *cfg, const char *key, char *val)
+{
+	if (!strcmp(key, "hide_pid") || !strcmp(key, "hide_pids")) {
+		split_list(val, add_pid, cfg);
+	} else if (!strcmp(key, "hide_comm") || !strcmp(key, "hide_comms")) {
+		split_list(val, add_comm, cfg);
+	} else if (!strcmp(key, "hide_name") || !strcmp(key, "hide_names")) {
+		split_list(val, add_name, cfg);
+	} else if (!strcmp(key, "hide_port") || !strcmp(key, "hide_ports")) {
+		split_list(val, add_port, cfg);
+	} else if (!strcmp(key, "hide_children")) {
+		cfg->hide_children = parse_bool(val);
+	} else if (!strcmp(key, "hide_self")) {
+		cfg->hide_self = parse_bool(val);
+	} else if (!strcmp(key, "pin")) {
+		cfg->pin = parse_bool(val);
+	} else if (!strcmp(key, "pin_dir")) {
+		snprintf(cfg->pin_dir, sizeof(cfg->pin_dir), "%s", val);
+	} else {
+		return -ENOENT;
+	}
+	return 0;
+}
+
 int cfg_load(struct veilbpf_config *cfg, const char *path)
 {
 	FILE *f = fopen(path, "r");
@@ -118,26 +142,9 @@ int cfg_load(struct veilbpf_config *cfg, const char *path)
 		*eq = 0;
 		key = trim(s);
 		val = trim(eq + 1);
-		if (!strcmp(key, "hide_pid") || !strcmp(key, "hide_pids")) {
-			split_list(val, add_pid, cfg);
-		} else if (!strcmp(key, "hide_comm") || !strcmp(key, "hide_comms")) {
-			split_list(val, add_comm, cfg);
-		} else if (!strcmp(key, "hide_name") || !strcmp(key, "hide_names")) {
-			split_list(val, add_name, cfg);
-		} else if (!strcmp(key, "hide_port") || !strcmp(key, "hide_ports")) {
-			split_list(val, add_port, cfg);
-		} else if (!strcmp(key, "hide_children")) {
-			cfg->hide_children = parse_bool(val);
-		} else if (!strcmp(key, "hide_self")) {
-			cfg->hide_self = parse_bool(val);
-		} else if (!strcmp(key, "pin")) {
-			cfg->pin = parse_bool(val);
-		} else if (!strcmp(key, "pin_dir")) {
-			snprintf(cfg->pin_dir, sizeof(cfg->pin_dir), "%s", val);
-		} else {
+		if (cfg_assign(cfg, key, val) == -ENOENT)
 			fprintf(stderr, "veilbpf: %s:%d: unknown key '%s'\n",
 				path, lineno, key);
-		}
 	}
 	fclose(f);
 	return 0;

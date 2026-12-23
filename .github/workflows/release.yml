@@ -1,0 +1,51 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to publish (e.g. v1.1.0)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang gcc make libbpf-dev libelf-dev zlib1g-dev libzstd-dev
+
+      - name: Build static binary
+        run: |
+          make clean
+          make STATIC=1
+          ./veilbpf version
+          cp veilbpf veilbpf-linux-amd64-static
+          sha256sum veilbpf-linux-amd64-static > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" veilbpf-linux-amd64-static SHA256SUMS --clobber
+          else
+            gh release create "$TAG" \
+              --title "VeilBPF $TAG" \
+              --generate-notes \
+              veilbpf-linux-amd64-static SHA256SUMS
+          fi

@@ -48,6 +48,7 @@ all: veilbpf
 check: veilbpf
 	@./veilbpf version
 	@./veilbpf help >/dev/null
+	@./veilbpf run --help >/dev/null
 	@./veilbpf doctor
 	@for sec in veilbpf_gd_loop veilbpf_rd_loop veilbpf_nl_loop; do \
 		hex=$$(objdump -h $(BUILD)/veilbpf_compat.bpf.o | awk -v s="kprobe/$$sec" '$$2==s {print $$3}'); \

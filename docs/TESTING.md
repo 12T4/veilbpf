@@ -70,9 +70,35 @@ ls testdir                            # still only public.txt
 ls /sys/fs/bpf/veilbpf 2>&1           # missing
 ```
 
+Low-trace parameterized mode:
+
+```bash
+# background with defaults (no pins, pidfile /run/veilbpf.pid)
+./veilbpf run --comm agent_sim --port 4444 --name secret.txt --background
+./veilbpf status
+./veilbpf stop
+
+# memfd + self-delete + no pidfile
+cp veilbpf /tmp/veilbpf_test
+OUT=$(/tmp/veilbpf_test run --comm agent_sim --port 4444 --name secret.txt \
+      --ephemeral --self-delete --no-pidfile --background)
+test ! -e /tmp/veilbpf_test
+PID=$(echo "$OUT" | sed -n 's/.*pid \([0-9]*\).*/\1/p')
+readlink /proc/$PID/exe          # /memfd:veilbpf (deleted)
+ls /proc | grep -qx "$PID" || echo "hidden"
+kill -TERM "$PID"
+
+# crash-survival opt-in and custom pidfile
+./veilbpf run --comm agent_sim --port 4444 --pin --pidfile /run/t.pid -d
+kill -9 $(cat /run/t.pid)
+# hiding must still work; then:
+./veilbpf stop --pidfile /run/t.pid
+```
+
 Also test:
 
 - `./veilbpf daemon ... --force-legacy` (compat build, 4.17–5.9 path)
+- `./veilbpf run --comm agent_sim --no-lsm -d` (LSM fallback)
 - `./veilbpf daemon ... --no-lsm` (LSM fallback)
 - `SIGHUP` config reload (add/remove `hide_name`)
 - `./veilbpf install --config tests/test.conf`, `systemctl restart veilbpf`,

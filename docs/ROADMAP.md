@@ -5,12 +5,16 @@ The following items are welcome contributions, in rough priority order.
 
 ## Near term
 
+- [ ] Further reduce `run` executable traces (custom memfd name, argv scrub,
+      hide `/proc/<pid>/exe` readlink when LSM is active).
+
 - [ ] Add a privileged VM-based test harness (QEMU/KVM or GitHub self-hosted
       runner) that boots multiple kernels (4.19, 5.4, 5.10, 6.x) and runs the
       integration tests automatically.
 - [ ] CI lint: `clang-tidy`/`cppcheck` for user-space code, BPF section size
       assertions for the `compat` build.
-- [ ] `make dist` / release workflow producing checksummed static binaries.
+- [x] `make dist` / release workflow producing checksummed static binaries
+      (`.github/workflows/release.yml`, triggered by `v*` tags).
 - [ ] More granular statistics for compat build (count hidden lines without
       duplicating map-update code inside the unrolled loop).
 - [ ] Unit tests for config parser and grub cmdline editing.
