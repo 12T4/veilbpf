@@ -1,5 +1,8 @@
 # VeilBPF 1.0.0
 
+[![ci](https://github.com/12T4/veilbpf/actions/workflows/ci.yml/badge.svg)](https://github.com/12T4/veilbpf/actions/workflows/ci.yml)
+[![license: GPL-2.0 + NO CLAUDE](https://img.shields.io/badge/license-GPL--2.0%20%2B%20NO%20CLAUDE-blue.svg)](NO_CLAUDE.md)
+
 面向**授权红蓝对抗 / 护网行动**的 Linux 内核态可见性控制工具（eBPF，x86_64）。
 隐藏指定进程、文件与端口，使 C2 agent 在防守方常用命令下不可见，并支持崩溃后保持隐藏与 systemd 持久化。
 

@@ -12,7 +12,7 @@ addendum in `NO_CLAUDE.md`).
 # Debian/Ubuntu
 sudo apt-get install -y clang gcc make libbpf-dev libelf-dev zlib1g-dev libzstd-dev
 
-git clone <your-fork-url> veilbpf
+git clone https://github.com/12T4/veilbpf.git
 cd veilbpf
 make                 # build ./veilbpf (dynamic)
 make clean && make STATIC=1   # optional static build
