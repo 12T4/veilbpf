@@ -133,3 +133,35 @@ Low-footprint stages, in order:
 `self_delete`, `notify_fd`, `detach_io`, `quiet`, `low_trace`) so config-file
 mode and run mode share all loader/daemon cleanup paths.
 
+## Kernel-level stealth (v1.2)
+
+`stealth` is enabled by default. It closes the gaps left by the
+visibility-only design while staying entirely in eBPF (no kernel module):
+
+1. **Own BPF object enumeration** — loader records the IDs of every loaded
+   program, map, link and BTF object into `hid_ids` (`key = type<<32 | id`).
+   kprobe/kretprobe hooks on `__x64_sys_bpf` rewrite user-space
+   `union bpf_attr`:
+   - `GET_NEXT_ID`: if the returned id is in `hid_ids`, `attr->next_id` is
+     incremented in user memory so the caller skips it;
+   - `GET_FD_BY_ID`: if the requested id is in `hid_ids`, the input id is
+     zeroed before the kernel copies `bpf_attr`, yielding `-ENOENT`;
+   - `BPF_OBJ_GET`: paths matching the pin-directory prefix (or using
+     `BPF_F_PATH_FD`) are rejected.
+   The daemon's tgid (`cfg[2]`) bypasses all filtering.
+2. **Pin directory** — the loader writes `pin_dir` into a `pinpath` map in
+   both the main and LSM objects. LSM `file_open`/`inode_getattr` return
+   `-ENOENT` for that path prefix; the main object's getdents name map gets
+   the pin directory basename so `/sys/fs/bpf` listings hide it.
+3. **proc magic-link readlink** — `vfs_readlink()` calls
+   `inode->i_op->readlink()` directly and does not invoke the LSM
+   `inode_readlink` hook for proc pid links (`fs/namei.c` comment: "Does not
+   call security hook"). kprobe/kretprobe hooks on `readlink`/`readlinkat`
+   parse `/proc/<digits>[/...]` from user memory, look up `hidden_pids`, and
+   overwrite the returned user buffer with a benign path at syscall return.
+
+All stealth hooks are ordinary kprobe/kretprobe programs in the same embedded
+variants, so the `compat` build remains <4096 instructions per program and
+pin/cleanup/`kill -9` semantics match the rest of the loader. `stealth` is a
+startup option (changing it via SIGHUP does not attach/detach hooks).
+

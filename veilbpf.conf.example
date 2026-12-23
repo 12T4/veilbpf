@@ -29,6 +29,11 @@ hide_self = yes
 # SIGKILL, and auto-start on boot via the systemd unit (Restart=always).
 pin = yes
 
+# Kernel-level stealth: hide our own BPF program/map/link/BTF ids from
+# bpftool/bpf(2) enumeration, hide the bpffs pin directory, and mask
+# readlink(/proc/<hidden_pid>/...). Requires BPF LSM for pin path hiding.
+stealth = yes
+
 # bpffs directory for pins. Keep the default if you want `veilbpf stop` to be
 # able to clean up after a crashed daemon.
 pin_dir = /sys/fs/bpf/veilbpf

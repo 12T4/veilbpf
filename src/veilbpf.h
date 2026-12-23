@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <limits.h>
 
-#define VEILBPF_VERSION "1.1.0"
+#define VEILBPF_VERSION "1.2.0"
 #define VEILBPF_PIN_DIR "/sys/fs/bpf/veilbpf"
 #define VEILBPF_PIDFILE "/run/veilbpf.pid"
 #define VEILBPF_CONF_DEFAULT "/etc/veilbpf/veilbpf.conf"
@@ -34,6 +34,7 @@ struct veilbpf_config {
 	int hide_children; /* default 1 */
 	int hide_self;     /* default 1 */
 	int pin;           /* default 1 */
+	int stealth;       /* default 1: hide own BPF ids, pins and proc readlink */
 	char pin_dir[PATH_MAX];
 };
 
@@ -62,6 +63,7 @@ int loader_get_stats(struct veilbpf_loader *ld, struct veilbpf_stats *st,
 		     struct veilbpf_stats *lsm_st);
 bool loader_lsm_active(const struct veilbpf_loader *ld);
 const char *loader_variant(const struct veilbpf_loader *ld);
+bool loader_stealth_active(const struct veilbpf_loader *ld);
 int loader_pin_paths(int *fds, char paths[][PATH_MAX], int max);
 
 /* daemon.c */

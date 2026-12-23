@@ -1,4 +1,4 @@
-# VeilBPF 1.1.0
+# VeilBPF 1.2.0
 
 [![ci](https://github.com/12T4/veilbpf/actions/workflows/ci.yml/badge.svg)](https://github.com/12T4/veilbpf/actions/workflows/ci.yml)
 [![license: GPL-2.0 + NO CLAUDE](https://img.shields.io/badge/license-GPL--2.0%20%2B%20NO%20CLAUDE-blue.svg)](NO_CLAUDE.md)
@@ -158,6 +158,7 @@ cp veilbpf /dev/shm/veilbpf
 | `--children` / `--no-children` | 是否隐藏子孙进程（默认开） |
 | `--hide-self` / `--no-hide-self` | 是否隐藏 daemon 自身（默认开） |
 | `--pin` / `--no-pin` | 是否 pin 到 bpffs 以支持崩溃保持（**run 模式默认关**；需要崩溃保持时显式加 `--pin`） |
+| `--stealth` / `--no-stealth` | 内核级自隐藏：隐藏自身 BPF 对象/`bpftool` 枚举、pin 目录与 readlink（默认开） |
 | `--no-lsm` | 不加载 BPF LSM 伴随程序 |
 | `--force-legacy` | 强制 `compat` 变体（4.17–5.9） |
 | `-d`, `--background` | fork 到后台，启动成功后打印 PID |
@@ -169,9 +170,40 @@ cp veilbpf /dev/shm/veilbpf
 | `-v`, `--verbose` | 打印加载诊断 |
 
 低痕迹模式默认避免：配置文件、systemd unit、grub 修改、日志文件、bpffs pin、安装到 `/usr/local/sbin`。
-注意：`--ephemeral` 进程的 `/proc/<pid>/exe` 仍会显示 `/memfd:veilbpf (deleted)`（root 可见），
-`bpftool prog/link/map show` 仍可枚举 BPF 对象；`--pin`、`--pidfile`、`--self-delete` 也会产生对应的
-bpffs/pidfile/删除痕迹。低痕迹是减少常规盘点痕迹，而不是无痕 anti-forensics。
+v1.2 起 `run` 默认启用内核级 `stealth`（`--no-stealth` 可关闭）：`bpftool` 枚举不到自身 BPF 对象，
+`ls /sys/fs/bpf` 看不到 pin 目录，`readlink /proc/<hidden_pid>/exe` 返回伪路径（即使 `--ephemeral`
+的 `/memfd:veilbpf` 也会被掩盖）。
+剩余痕迹：`--pin` 在无 BPF LSM 时 pin 目录直接路径仍可见；`--pidfile` 仍会写 pidfile；
+`--self-delete` 删除二进制本身是可见事件；内核内存、已有 fd、`BPF_OBJ_GET_INFO_BY_FD`、
+`/proc/kallsyms`、带 eBPF 感知的 EDR 等更底层取证仍可能发现 BPF 对象。低痕迹是减少常规盘点痕迹，
+而不是完全无痕 anti-forensics。
+
+### 内核级自隐藏（stealth，v1.2+，默认开启）
+
+`stealth = yes`（`run` 默认开启，可用 `--no-stealth` 或配置 `stealth = no` 关闭）在内核层
+隐藏工具自身产生的可被枚举痕迹：
+
+- **隐藏自身 BPF 对象**：kprobe/kretprobe `__x64_sys_bpf` 过滤 `BPF_*_GET_NEXT_ID`、
+  `BPF_*_GET_FD_BY_ID`，并在 daemon 启动后把自身的 program/map/link/BTF ID 写入
+  `hid_ids` map；`bpftool prog show` / `map show` / `link show` / `btf list` 不再列出
+  VeilBPF 的对象，同时不影响其他 BPF 对象继续枚举。
+- **隐藏 bpffs pin**：启动时把 `pin_dir` 写入主 BPF 与 LSM 的 `pinpath` map；LSM
+  `file_open`/`inode_getattr` 对 `/sys/fs/bpf/veilbpf` 及其下路径返回 `-ENOENT`，
+  getdents 同时隐藏 `veilbpf` 目录项；`BPF_OBJ_GET` 命中 pin 前缀（含 `BPF_F_PATH_FD`
+  相对路径绕过）时被拦截，`bpftool map show pinned /sys/fs/bpf/veilbpf/stats` 不可用。
+- **隐藏 `/proc/<hidden_pid>/exe` readlink**：Linux 的 `vfs_readlink()` 直接调用
+  `proc_pid_readlink()`，不经过 LSM `inode_readlink` hook；因此通过
+  kprobe/kretprobe `__x64_sys_readlink` / `__x64_sys_readlinkat` 解析
+  `/proc/<digits>[/...]` 并查询 `hidden_pids`，命中时在 syscall 返回前把用户缓冲区
+  改写为伪路径（如 `/usr/bin/python3`），包括 memfd 执行时的 `/memfd:veilbpf`。
+- **兼容性**：`stealth` 默认开启；旧内核（4.17–5.9）的 `compat` 变体同样包含上述
+  kprobe 程序（单个程序均 < 4096 指令）。无 BPF LSM 时，`bpftool`/readlink/`BPF_OBJ_GET`
+  过滤仍生效，但 pin 目录的直接文件路径无法用 LSM 拦截（只有目录列表隐藏）。
+- **限制**：`stealth` 下 `veilbpf status` 无法通过 `BPF_OBJ_GET` 读取 pinned `stats`
+  map（会显示 `stats: pinned stats map not found`），但 daemon/pins/config 仍可查看。
+  `bpftool` 枚举隐藏不等于无痕：已有 fd/内核内存取证/可加载内核模块/带 eBPF 感知的
+  EDR 仍可能发现 BPF JIT 与 map；`bpftool prog show id <N>` 若直接持有 fd 或通过
+  `BPF_OBJ_GET_INFO_BY_FD` 查询仍可能读到信息。内核级自隐藏不是防 root 取证。
 
 ### 崩溃保持与清理
 
@@ -192,6 +224,7 @@ bpffs/pidfile/删除痕迹。低痕迹是减少常规盘点痕迹，而不是无
 - **崩溃保持**：`kill -9` daemon 后 full/compat 的进程/文件/端口/直接路径隐藏全部保持，`stop` 后全部恢复可见且 pin 清理干净。
 - **配置热更新**：追加 `hide_name = public.txt` 后 `SIGHUP`，`ls testdir` 立即为空；恢复配置后恢复。
 - **安装/卸载**：`doctor`、`lsm-enable`（已激活时幂等提示）、`install --config`（systemd active/enabled、配置拷贝、重启服务后隐藏仍生效）、`uninstall --purge`（服务/二进制/配置/pin 清理、grub 保持原样）。
+- **v1.2 内核级 stealth（默认开启，full/compat/静态二进制均验证）**：启用前后 `bpftool prog/map/link show` 与 `btf list` 计数完全一致（自身 19 个 prog / 24 个 map / 10 个 link 及 BTF 全部不可见）；`--pin` 时 `ls /sys/fs/bpf` 为空、pin 路径直接 `ls/stat/cat` 与 `BPF_OBJ_GET` 均失败，`kill -9` 后隐藏与 stealth 保持，`stop` 清理后恢复基线；`readlink /proc/<hidden_pid>/exe` 返回伪路径 `/usr/bin/python3`（包括 `--ephemeral` memfd 执行）；`--no-stealth` 恢复枚举可见性；实验机测试后已清理 daemon/pin/测试进程。
 
 ---
 

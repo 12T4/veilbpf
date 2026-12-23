@@ -95,6 +95,31 @@ kill -9 $(cat /run/t.pid)
 ./veilbpf stop --pidfile /run/t.pid
 ```
 
+Kernel-level stealth checks (`stealth` default on in v1.2+):
+
+```bash
+BP=$(bpftool prog show | grep -c '^[0-9]')
+BM=$(bpftool map show | grep -c '^[0-9]')
+BL=$(bpftool link show | grep -c '^[0-9]')
+./veilbpf run --comm agent_sim --port 4444 --name secret.txt --pin -d
+# counts must equal the baseline (our objects are filtered out)
+test "$(bpftool prog show | grep -c '^[0-9]')" -eq "$BP"
+test "$(bpftool map show | grep -c '^[0-9]')" -eq "$BM"
+test "$(bpftool link show | grep -c '^[0-9]')" -eq "$BL"
+# pin dir hidden from listings and direct access
+test -z "$(ls -A /sys/fs/bpf)"
+ls /sys/fs/bpf/veilbpf 2>&1 | grep -q 'No such file'
+bpftool map show pinned /sys/fs/bpf/veilbpf/stats 2>&1 | grep -qv 'name stats'
+# readlink masked for hidden proc pids
+readlink /proc/$(cut -d' ' -f1 /tmp/agent_sim.pids)/exe   # benign fake path
+readlink /proc/$(cat /run/veilbpf.pid)/exe               # benign fake path
+# opt-out restores visibility
+./veilbpf stop
+./veilbpf run --comm agent_sim --port 4444 --name secret.txt --no-stealth -d
+# bpftool counts now include ~19 progs / ~27 maps / ~11 links
+./veilbpf stop
+```
+
 Also test:
 
 - `./veilbpf daemon ... --force-legacy` (compat build, 4.17–5.9 path)

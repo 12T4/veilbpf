@@ -3,6 +3,29 @@
 All notable changes to VeilBPF are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.2.0] - 2026-12-23
+
+### Added
+
+- Kernel-level stealth mode (`stealth`, default on; `--no-stealth` /
+  `stealth = no` to disable):
+  - kprobe/kretprobe `__x64_sys_bpf` filter hides VeilBPF program/map/link/BTF
+    IDs from `bpftool` and `bpf(2)` enumeration (`GET_NEXT_ID`,
+    `GET_FD_BY_ID`) and blocks `BPF_OBJ_GET` on the hidden pin directory;
+  - LSM `pinpath` map + getdents auto-name hide `/sys/fs/bpf/veilbpf` and its
+    contents from direct open/stat/listing;
+  - kprobe/kretprobe `__x64_sys_readlink`/`__x64_sys_readlinkat` mask readlink
+    results for hidden `/proc/<pid>/...` entries (proc magic-link readlink
+    bypasses the LSM `inode_readlink` hook in the kernel).
+- Stealth hooks pinned with the other links when `--pin`/`pin = yes`, survive
+  `kill -9`, and are cleaned by `stop`.
+- `veilbpf status` recognizes the new probe pin names.
+
+### Changed
+
+- `config` default adds `stealth = yes`; `veilbpf.conf.example` documents it.
+- Version bumped to 1.2.0.
+
 ## [1.1.0] - 2026-12-23
 
 ### Added

@@ -34,8 +34,11 @@ jobs:
       - name: Check compat program sizes (<4096 instructions)
         run: |
           set -euo pipefail
-          for sec in veilbpf_gd_loop veilbpf_rd_loop veilbpf_nl_loop; do
-            hex=$(objdump -h build/veilbpf_compat.bpf.o | awk -v s="kprobe/$sec" '$2==s {print $3}')
+          for sec in kprobe/veilbpf_gd_loop kprobe/veilbpf_rd_loop kprobe/veilbpf_nl_loop \
+                     kprobe/__x64_sys_bpf kretprobe/__x64_sys_bpf \
+                     kprobe/__x64_sys_readlink kretprobe/__x64_sys_readlink \
+                     kprobe/__x64_sys_readlinkat kretprobe/__x64_sys_readlinkat; do
+            hex=$(objdump -h build/veilbpf_compat.bpf.o | awk -v s="$sec" '$2==s {print $3}')
             test -n "$hex"
             size=$((0x$hex / 8))
             echo "$sec: $size insns"

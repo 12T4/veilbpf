@@ -50,9 +50,12 @@ check: veilbpf
 	@./veilbpf help >/dev/null
 	@./veilbpf run --help >/dev/null
 	@./veilbpf doctor
-	@for sec in veilbpf_gd_loop veilbpf_rd_loop veilbpf_nl_loop; do \
-		hex=$$(objdump -h $(BUILD)/veilbpf_compat.bpf.o | awk -v s="kprobe/$$sec" '$$2==s {print $$3}'); \
-		test -n "$$hex" || { echo "missing section kprobe/$$sec"; exit 1; }; \
+	@for sec in kprobe/veilbpf_gd_loop kprobe/veilbpf_rd_loop kprobe/veilbpf_nl_loop \
+		kprobe/__x64_sys_bpf kretprobe/__x64_sys_bpf \
+		kprobe/__x64_sys_readlink kretprobe/__x64_sys_readlink \
+		kprobe/__x64_sys_readlinkat kretprobe/__x64_sys_readlinkat; do \
+		hex=$$(objdump -h $(BUILD)/veilbpf_compat.bpf.o | awk -v s="$$sec" '$$2==s {print $$3}'); \
+		test -n "$$hex" || { echo "missing section $$sec"; exit 1; }; \
 		size=$$((0x$$hex / 8)); \
 		echo "compat $$sec: $$size insns"; \
 		test $$size -lt 4096 || { echo "ERROR: $$sec exceeds 4096 insns"; exit 1; }; \
