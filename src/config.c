@@ -112,6 +112,8 @@ int cfg_assign(struct veilbpf_config *cfg, const char *key, char *val)
 		cfg->pin = parse_bool(val);
 	} else if (!strcmp(key, "stealth")) {
 		cfg->stealth = parse_bool(val);
+	} else if (!strcmp(key, "comm_alias")) {
+		snprintf(cfg->comm_alias, sizeof(cfg->comm_alias), "%s", val);
 	} else if (!strcmp(key, "pin_dir")) {
 		snprintf(cfg->pin_dir, sizeof(cfg->pin_dir), "%s", val);
 	} else {

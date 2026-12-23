@@ -51,9 +51,14 @@ check: veilbpf
 	@./veilbpf run --help >/dev/null
 	@./veilbpf doctor
 	@for sec in kprobe/veilbpf_gd_loop kprobe/veilbpf_rd_loop kprobe/veilbpf_nl_loop \
+		kprobe/veilbpf_cg_loop kprobe/veilbpf_ct_loop kprobe/veilbpf_mm_loop \
 		kprobe/__x64_sys_bpf kretprobe/__x64_sys_bpf \
 		kprobe/__x64_sys_readlink kretprobe/__x64_sys_readlink \
-		kprobe/__x64_sys_readlinkat kretprobe/__x64_sys_readlinkat; do \
+		kprobe/__x64_sys_readlinkat kretprobe/__x64_sys_readlinkat \
+		kprobe/__x64_sys_open kretprobe/__x64_sys_open \
+		kprobe/__x64_sys_openat kretprobe/__x64_sys_openat \
+		kprobe/__x64_sys_recvmmsg kretprobe/__x64_sys_recvmmsg \
+		kprobe/veilbpf_readextra kretprobe/veilbpf_readextra; do \
 		hex=$$(objdump -h $(BUILD)/veilbpf_compat.bpf.o | awk -v s="$$sec" '$$2==s {print $$3}'); \
 		test -n "$$hex" || { echo "missing section $$sec"; exit 1; }; \
 		size=$$((0x$$hex / 8)); \

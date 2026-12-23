@@ -1,4 +1,4 @@
-# VeilBPF 1.2.0
+# VeilBPF 1.3.0
 
 [![ci](https://github.com/12T4/veilbpf/actions/workflows/ci.yml/badge.svg)](https://github.com/12T4/veilbpf/actions/workflows/ci.yml)
 [![license: GPL-2.0 + NO CLAUDE](https://img.shields.io/badge/license-GPL--2.0%20%2B%20NO%20CLAUDE-blue.svg)](NO_CLAUDE.md)
@@ -16,10 +16,13 @@
 | 目标 | 手段 | 效果 |
 |------|------|------|
 | 进程 | kprobe/kretprobe `__x64_sys_getdents64`，把隐藏目录项的 `d_reclen` 合并进上一条记录 | `ls /proc`、`ps`、`pgrep`、`find` 看不到；支持按 PID、`comm` 名称、自动跟踪子进程（`hide_children`）与自身隐藏（`hide_self`） |
-| 进程（直接路径） | 可选 BPF LSM 伴随程序：`lsm/file_open` + `lsm/inode_getattr` 返回 `-ENOENT` | `ls /proc/<pid>`、`cat /proc/<pid>/status`、`stat`、`open` 均报 `No such file or directory` |
+| 进程（直接路径） | 可选 BPF LSM 伴随程序：`lsm/file_open` + `lsm/inode_getattr` 返回 `-ENOENT`；`lsm/task_kill`、`lsm/ptrace_access_check` 拒绝探测/调试 | `ls /proc/<pid>`、`cat /proc/<pid>/status`、`stat`、`open` 均报 `No such file or directory`；`kill -0` 返回 `Operation not permitted`；`ptrace`/`pidfd_getfd` 被拒（真实信号如 SIGTERM 仍放行，避免影响 `stop`） |
 | 文件 | getdents64 按 basename 哈希隐藏；LSM 同时拦截 `open`/`stat` | 目录列表中消失；LSM 开启时直接 `cat`/`stat` 指定路径也返回 ENOENT |
 | 网络文本 | kretprobe `__x64_sys_read` 扫描 read(2) 返回缓冲区，将匹配 `:<端口> ` 的整行替换为空格 | `/proc/net/{tcp,tcp6,udp,udp6}` 中的连接/监听行消失；`cat`/`grep`/多数脚本读取不到 |
-| 网络 netlink | kprobe/kretprobe `__x64_sys_recvfrom`、`__x64_sys_recvmsg`，将 `SOCK_DIAG_BY_FAMILY` 应答中的 `idiag_family` 清零 | `ss -tln` / `ss -tanp` 等基于 sock_diag 的工具看不到匹配端口的 socket |
+| 网络 netlink | kprobe/kretprobe `__x64_sys_recvfrom`、`__x64_sys_recvmsg`、`__x64_sys_recvmmsg`，将 `SOCK_DIAG_BY_FAMILY` 应答中的 `idiag_family` 清零 | `ss -tln` / `ss -tanp` 及使用 `recvmmsg(2)` 批量读取 sock_diag 的工具看不到匹配端口的 socket |
+| cgroup / conntrack 文本 | kprobe `open`/`openat` 追踪 fd 类型 + `read` 额外 kretprobe 状态机：空白化隐藏 PID 行与 conntrack 端口行（保留换行符） | `cgroup.procs` / `cgroup.threads` 中隐藏进程的 PID 行变成空行；`/proc/net/nf_conntrack`、`/proc/net/ip_conntrack`（内核启用 `CONFIG_NF_CONNTRACK_PROCFS` 时）中匹配端口的连接行变成空行 |
+| 反探测 | BPF LSM `task_kill` / `ptrace_access_check`；stealth 下 `BPF_OBJ_GET_INFO_BY_FD` 输出擦除 | 隐藏 PID 的 `kill -0`/`ptrace`/`pidfd_getfd` 返回 `EPERM`；对 hidden BPF 对象的 info 查询返回全零 |
+| 低痕迹 | memfd 名称 `libc.so.6`、comm 别名 `kworker/0:1`、启动后清零 argv/`/proc/self/cmdline` | `ps`/`top` 看到内核线程样式的名字，`cmdline` 为空；`--no-comm-alias` / `--no-scrub-args` 可关闭 |
 | 持久化 | systemd 服务 + bpffs pin（link、progs 地图、stats） | 开机自启、进程崩溃自动拉起；即使被 `kill -9`，隐藏仍然生效，重启后自动清理旧 pin 并接管 |
 
 配置热更新：向 daemon 发送 `SIGHUP` 会重新读取配置并增量更新 BPF maps，不中断隐藏。
@@ -159,6 +162,8 @@ cp veilbpf /dev/shm/veilbpf
 | `--hide-self` / `--no-hide-self` | 是否隐藏 daemon 自身（默认开） |
 | `--pin` / `--no-pin` | 是否 pin 到 bpffs 以支持崩溃保持（**run 模式默认关**；需要崩溃保持时显式加 `--pin`） |
 | `--stealth` / `--no-stealth` | 内核级自隐藏：隐藏自身 BPF 对象/`bpftool` 枚举、pin 目录与 readlink（默认开） |
+| `--comm-alias NAME` / `--no-comm-alias` | daemon comm 别名（默认 `kworker/0:1`）或保留原名 |
+| `--no-scrub-args` / `--scrub-args` | 是否清零 argv/`/proc/self/cmdline`（默认清零） |
 | `--no-lsm` | 不加载 BPF LSM 伴随程序 |
 | `--force-legacy` | 强制 `compat` 变体（4.17–5.9） |
 | `-d`, `--background` | fork 到后台，启动成功后打印 PID |
@@ -173,10 +178,13 @@ cp veilbpf /dev/shm/veilbpf
 v1.2 起 `run` 默认启用内核级 `stealth`（`--no-stealth` 可关闭）：`bpftool` 枚举不到自身 BPF 对象，
 `ls /sys/fs/bpf` 看不到 pin 目录，`readlink /proc/<hidden_pid>/exe` 返回伪路径（即使 `--ephemeral`
 的 `/memfd:veilbpf` 也会被掩盖）。
+v1.3 起 `run` 额外的低痕迹默认值：匿名 memfd 名称改为 `libc.so.6`；daemon comm 改为
+`kworker/0:1`（`--comm-alias`/`--no-comm-alias` 可改）；启动完成并通知父进程后清零所有 argv
+字符串（`/proc/self/cmdline` 全 NUL，`--no-scrub-args` 可关闭）；LSM 拒绝隐藏 PID 的
+`kill -0`/`ptrace`/`pidfd_getfd`，stealth 对 `BPF_OBJ_GET_INFO_BY_FD` 的 info 输出做擦除。
 剩余痕迹：`--pin` 在无 BPF LSM 时 pin 目录直接路径仍可见；`--pidfile` 仍会写 pidfile；
-`--self-delete` 删除二进制本身是可见事件；内核内存、已有 fd、`BPF_OBJ_GET_INFO_BY_FD`、
-`/proc/kallsyms`、带 eBPF 感知的 EDR 等更底层取证仍可能发现 BPF 对象。低痕迹是减少常规盘点痕迹，
-而不是完全无痕 anti-forensics。
+`--self-delete` 删除二进制本身是可见事件；内核内存、已有 fd、`/proc/kallsyms`、带 eBPF
+感知的 EDR 等更底层取证仍可能发现 BPF 对象。低痕迹是减少常规盘点痕迹，而不是完全无痕 anti-forensics。
 
 ### 内核级自隐藏（stealth，v1.2+，默认开启）
 
@@ -224,6 +232,7 @@ v1.2 起 `run` 默认启用内核级 `stealth`（`--no-stealth` 可关闭）：`
 - **崩溃保持**：`kill -9` daemon 后 full/compat 的进程/文件/端口/直接路径隐藏全部保持，`stop` 后全部恢复可见且 pin 清理干净。
 - **配置热更新**：追加 `hide_name = public.txt` 后 `SIGHUP`，`ls testdir` 立即为空；恢复配置后恢复。
 - **安装/卸载**：`doctor`、`lsm-enable`（已激活时幂等提示）、`install --config`（systemd active/enabled、配置拷贝、重启服务后隐藏仍生效）、`uninstall --purge`（服务/二进制/配置/pin 清理、grub 保持原样）。
+- **v1.3（①–⑥，full/compat/静态二进制均验证）**：LSM `task_kill` 仅对隐藏 PID 的 `kill(pid,0)` 返回 `-EPERM`（真实信号放行，避免内核 `kill_pid_info()` 对 `-ESRCH` 无限重试；`pid_running` 将 `kill(pid,0)` 的 EPERM 视为存活，`veilbpf stop` 正常）；`ptrace`/`pidfd_getfd` 返回 `EPERM`，`kill -TERM` 仍可终止目标。`cgroup.procs` 5 行中 2 个隐藏 PID 行变成空行且换行符保留；合成 `/tmp/nf_conntrack` 中 `sport=4444`/`dport=4444` 行空白化、非匹配行不变（实验机内核未开 `CONFIG_NF_CONNTRACK_PROCFS`，用合成文件验证解析器）。`recvmmsg` sock_diag 在一条 UDP 应答含 3 条 `inet_diag_msg` 时仅隐藏第 2 条匹配项（`ss`/原始 dump 的 `idiag_family=0`），UDP `recvmmsg` 正常数据不受影响。`comm_alias`/`--no-scrub-args`/`--ephemeral --self-delete`/`--no-pidfile` 回归通过（memfd 显示 `/memfd:libc.so.6 (deleted)`）。
 - **v1.2 内核级 stealth（默认开启，full/compat/静态二进制均验证）**：启用前后 `bpftool prog/map/link show` 与 `btf list` 计数完全一致（自身 19 个 prog / 24 个 map / 10 个 link 及 BTF 全部不可见）；`--pin` 时 `ls /sys/fs/bpf` 为空、pin 路径直接 `ls/stat/cat` 与 `BPF_OBJ_GET` 均失败，`kill -9` 后隐藏与 stealth 保持，`stop` 清理后恢复基线；`readlink /proc/<hidden_pid>/exe` 返回伪路径 `/usr/bin/python3`（包括 `--ephemeral` memfd 执行）；`--no-stealth` 恢复枚举可见性；实验机测试后已清理 daemon/pin/测试进程。
 
 ---

@@ -84,7 +84,9 @@ OUT=$(/tmp/veilbpf_test run --comm agent_sim --port 4444 --name secret.txt \
       --ephemeral --self-delete --no-pidfile --background)
 test ! -e /tmp/veilbpf_test
 PID=$(echo "$OUT" | sed -n 's/.*pid \([0-9]*\).*/\1/p')
-readlink /proc/$PID/exe          # /memfd:veilbpf (deleted)
+readlink /proc/$PID/exe          # /memfd:libc.so.6 (deleted)
+cat /proc/$PID/comm              # kworker/0:1
+tr '\0' ' ' < /proc/$PID/cmdline  # empty (argv scrubbed)
 ls /proc | grep -qx "$PID" || echo "hidden"
 kill -TERM "$PID"
 
@@ -120,6 +122,37 @@ readlink /proc/$(cat /run/veilbpf.pid)/exe               # benign fake path
 ./veilbpf stop
 ```
 
+v1.3 checks (anti-probing, cgroup/conntrack, recvmmsg, low-trace):
+
+```bash
+# (1) LSM task_kill / ptrace: hidden pid exists but probes are denied
+kill -0 <hidden_pid> 2>&1          # Operation not permitted (rc=1), never hangs
+python3 -c '...'                   # ptrace attach -> -1 errno 1 (EPERM)
+kill -TERM <hidden_pid>            # real signals still work
+
+# (2) cgroup.procs / cgroup.threads and conntrack text
+CG=$(awk -F: '$1=="0"{print $3}' /proc/self/cgroup)
+python3 -c 'import sys; d=open(sys.argv[1],"rb").read().splitlines(); print(len(d), sum(bool(x.strip()) for x in d))' \
+  /sys/fs/cgroup$CG/cgroup.procs   # hidden pid lines blank, newline count preserved
+# synthetic conntrack file (kernel may lack CONFIG_NF_CONNTRACK_PROCFS)
+printf 'tcp 6 431999 ESTABLISHED src=1.2.3.4 dst=5.6.7.8 sport=4444 dport=12345\n' > /tmp/nf_conntrack
+cat /tmp/nf_conntrack              # line blanked when 4444 hidden, newline kept
+
+# (4) stealth: BPF_OBJ_GET_INFO_BY_FD output is zeroed for hidden objects
+#     (requires an fd to a hidden object, e.g. leaked from the daemon)
+
+# (5) recvmmsg sock_diag: multiple inet_diag_msg records in one message; only
+#     entries matching a hidden port get idiag_family = 0, ss drops them.
+ss -lunp | grep -c ':4444'         # 0 while hidden
+/tmp/rmtest diag                   # family zeroed for matching entry only
+
+# (6) low-trace
+./veilbpf run --pid <pid> --no-lsm --no-comm-alias --no-scrub-args -d -q
+#   comm = veilbpf, cmdline intact; default shows kworker/0:1 and NUL cmdline
+./veilbpf run --pid <pid> --ephemeral --self-delete -d -q
+#   /proc/<daemon>/exe -> /memfd:libc.so.6 (deleted), binary unlinked
+```
+
 Also test:
 
 - `./veilbpf daemon ... --force-legacy` (compat build, 4.17–5.9 path)
@@ -132,7 +165,9 @@ Also test:
 ## Regression checks for contributors
 
 - Keep `compat` program sizes under 4096 instructions (check with
-  `objdump -h build/veilbpf_compat.bpf.o` after `make`).
+  `make check` or `objdump -h build/veilbpf_compat.bpf.o`; the list includes
+  the cgroup/conntrack loops, `veilbpf_mm_loop`, open/openat, recvmmsg and
+  readextra probes).
 - Do not add BPF-to-BPF calls to the `NO_SUBPROG` build.
 - Every new map used by loop programs must remain reachable from pinned
   programs/maps (or be pinned) for crash survival.

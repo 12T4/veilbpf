@@ -9,7 +9,7 @@ daemon crashes.
 
 ```
 veilbpf/
-├── bpf/veilbpf.bpf.c       generic hiding programs (getdents/read/netlink)
+├── bpf/veilbpf.bpf.c       generic hiding programs (getdents/read/netlink/cgroup/conntrack)
 ├── bpf/veilbpf_lsm.bpf.c   optional BPF LSM companion (direct-path hiding)
 ├── src/loader.c            libbpf loader, variant selection, attach/pin, hot reload
 ├── src/daemon.c            /proc process resolution, signalfd loop, stop/status
@@ -23,11 +23,14 @@ veilbpf/
 | Layer | Hook | Mechanism |
 |-------|------|-----------|
 | Process listing | `kprobe/kretprobe __x64_sys_getdents64` | merge a hidden dirent's `d_reclen` into the previous visible record so the entry disappears from the buffer returned to user space |
-| Direct `/proc/<pid>` | `lsm/file_open`, `lsm/inode_getattr` | parse `/proc/<digits>[/...]` from `bpf_d_path`, return `-ENOENT` for hidden PIDs |
+| Direct `/proc/<pid>` | `lsm/file_open`, `lsm/inode_getattr` | parse `/proc/<digits>[/...]` from `bpf_d_path`, return `-ENOENT` for hidden PIDs; paths are recognized via `PROC_SUPER_MAGIC` plus a component scan so proc bind mounts/aliases work |
 | File listing | `getdents64` loop | hash basename with `h = h*131 + c` (48 bytes; 16 bytes in compat build) and look it up in the `names` map |
 | Direct hidden files | `lsm/file_open`, `lsm/inode_getattr` | basename hash lookup, return `-ENOENT` |
 | `/proc/net/{tcp,tcp6,udp,udp6}` | `kprobe/kretprobe __x64_sys_read` | scan the user buffer after read(2) returns; blank whole lines matching `:<PORT> ` (4 uppercase hex + space) |
-| `ss` / sock_diag | `kprobe/kretprobe __x64_sys_recvfrom` and `__x64_sys_recvmsg` | walk netlink messages, zero `inet_diag_msg.idiag_family` for matching ports so iproute2 drops them |
+| `ss` / sock_diag | `kprobe/kretprobe __x64_sys_recvfrom`, `__x64_sys_recvmsg` and `__x64_sys_recvmmsg` | walk netlink messages, zero `inet_diag_msg.idiag_family` for matching ports so iproute2 drops them; `recvmmsg` uses the `veilbpf_mm_loop` state machine to scan all `mmsghdr` buffers and every `nlmsghdr` in each |
+| `cgroup.procs` / `cgroup.threads` | `open`/`openat` fd classification + `read` extra kretprobe `veilbpf_cg_loop` | blank decimal PID lines listed in `hidden_pids`, preserving `\n` |
+| `nf_conntrack` / `ip_conntrack` | same fd classification + `veilbpf_ct_loop` | blank lines whose `sport=`/`dport=` matches a hidden port (`ports_dec` map), preserving `\n` |
+| Direct process probing | `lsm/task_kill`, `lsm/ptrace_access_check` | return `-EPERM` for hidden PIDs (`task_kill` only blocks `sig == 0`; real signals are allowed) |
 
 ## Tail-call state machines and kernel variants
 
@@ -44,6 +47,10 @@ Three embedded variants are built from the same source:
   ~30 KB of text, or ~15360 netlink messages.
 - `compact` (>= 5.10 fallback): same structure with small chunks (`48/128/64`)
   and one extra read kretprobe.
+- Additional tail-call loop programs: `PROG_CG` (`veilbpf_cg_loop`),
+  `PROG_CT` (`veilbpf_ct_loop`) and `PROG_MM` (`veilbpf_mm_loop` for
+  `recvmmsg`); on `compat` they use small chunks (24 / 16 / 12) so the fully
+  inlined programs stay below 4096 instructions, while `full` uses `RD_CHUNK`.
 - `compat` (4.17 .. 5.9): before 5.10 the verifier rejects
   `tail_calls are not allowed in programs with bpf-to-bpf calls`; this variant
   is fully inlined (`NO_SUBPROG`), hashes only the first 16 bytes of names
@@ -79,6 +86,21 @@ when it is one of:
    `rd_open` map (cleared on read returning 0/error).
 
 Everything else is left untouched.
+
+## cgroup / conntrack fd tracking
+
+Content filtering for `cgroup.procs`, `cgroup.threads` and the conntrack proc
+files is path-aware: `kp_open`/`kp_openat` classify the user path (full
+basename match for the four target names) and store a pending type keyed by
+task; `kr_open`/`kr_openat` store `{tgid, fd} -> type` in `fd_types` after the
+syscall returns. The extra `__x64_sys_read` kprobe (`kp_read_extra`) looks up
+the fd type and saves `{buf, count, fd, type}`; its kretprobe sets up the
+`cg_state_map`/`ct_state_map` entry and tail-calls `PROG_CG`/`PROG_CT`.
+Unrelated reads delete stale entries. Hidden lines are replaced with spaces
+up to (but not including) the newline, so tools that count lines still see
+the same number of lines. The conntrack text interface only exists when the
+kernel has `CONFIG_NF_CONNTRACK_PROCFS`; the parser is otherwise exercised
+with synthetic files.
 
 ## Daemon and persistence
 
@@ -117,7 +139,7 @@ objects are left in bpffs unless `--pin` is given.
 
 Low-footprint stages, in order:
 
-1. `--ephemeral`: copy `/proc/self/exe` into `memfd_create("veilbpf", ...)`
+1. `--ephemeral`: copy `/proc/self/exe` into `memfd_create("libc.so.6", ...)`
    and `execveat(fd, "", argv, envp, AT_EMPTY_PATH)` with
    `VEILBPF_MEMFD_CHILD=1`. The same PID re-runs `cmd_run`; the process image
    is now an anonymous memfd. If `--self-delete` is also set, the original
@@ -126,7 +148,11 @@ Low-footprint stages, in order:
    pipe write end, the parent blocks until the child writes `'1'` after the
    loader, PID resolution and pidfile/self-delete steps are complete. Stdio of
    the child is redirected to `/dev/null` only after that notification.
-3. `daemon_run()` shares the normal signal loop (SIGHUP/SIGTERM/SIGINT). In
+3. `--comm-alias` (default `kworker/0:1`) applies `PR_SET_NAME` before the
+   daemon signals readiness; `--no-comm-alias` keeps the real comm.
+4. `--scrub-args` (default on) zeroes every argv string after the handshake so
+   `/proc/self/cmdline` contains only NUL bytes; `--no-scrub-args` disables it.
+5. `daemon_run()` shares the normal signal loop (SIGHUP/SIGTERM/SIGINT). In
    `run` mode SIGHUP is ignored because there is no config path to reload.
 
 `daemon_run()` takes a `daemon_opts` struct (`conf_path`, `pidfile`,

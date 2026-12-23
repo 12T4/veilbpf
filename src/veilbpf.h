@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <limits.h>
 
-#define VEILBPF_VERSION "1.2.0"
+#define VEILBPF_VERSION "1.3.0"
 #define VEILBPF_PIN_DIR "/sys/fs/bpf/veilbpf"
 #define VEILBPF_PIDFILE "/run/veilbpf.pid"
 #define VEILBPF_CONF_DEFAULT "/etc/veilbpf/veilbpf.conf"
@@ -35,6 +35,7 @@ struct veilbpf_config {
 	int hide_self;     /* default 1 */
 	int pin;           /* default 1 */
 	int stealth;       /* default 1: hide own BPF ids, pins and proc readlink */
+	char comm_alias[COMM_LEN]; /* optional benign comm for the daemon */
 	char pin_dir[PATH_MAX];
 };
 

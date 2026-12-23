@@ -37,3 +37,7 @@ stealth = yes
 # bpffs directory for pins. Keep the default if you want `veilbpf stop` to be
 # able to clean up after a crashed daemon.
 pin_dir = /sys/fs/bpf/veilbpf
+
+# Benign comm name for the daemon itself (visible in ps/top as /proc/<pid>/comm).
+# Set to an empty string to leave the real executable name visible.
+# comm_alias = kworker/0:1

@@ -4,6 +4,11 @@
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
+#include <bpf/bpf_core_read.h>
+
+#ifndef PROC_SUPER_MAGIC
+#define PROC_SUPER_MAGIC 0x9fa0
+#endif
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -58,8 +63,9 @@ static __always_inline void bump(__u32 i, __u64 v)
 		*p += v;
 }
 
-/* returns 1 if path is "/proc/<hidden_pid>" or "/proc/<hidden_pid>/..." */
-static __always_inline int match_proc_path(const char *path)
+/* returns 1 if path is "/proc/<hidden_pid>[/...]" (fallback when procfs
+ * superblock detection is unavailable) */
+static __always_inline int match_proc_path_prefix(const char *path)
 {
 	unsigned long long v = 0;
 	int digits = 0, pos = 6;
@@ -85,6 +91,65 @@ static __always_inline int match_proc_path(const char *path)
 			return 0;
 		return bpf_map_lookup_elem(&hidden_pids, &key) != 0;
 	}
+}
+
+/* generic component scan for procfs paths, including bind mounts such as
+ * /tmp/p/<pid>/status (identified by PROC_SUPER_MAGIC on the superblock).
+ * Fully unrolled flat scan: bounded nested loops blow up the verifier. */
+static __always_inline int match_proc_path_any(const char *path)
+{
+	__u32 v = 0;
+	int digits = 0;
+	int ok = 1;
+
+#pragma unroll
+	for (int i = 0; i < 120; i++) {
+		unsigned char ch = (unsigned char)path[i];
+
+		if (ch == 0 || ch == '/') {
+			if (digits > 0 && ok && v > 0 && v != 0xffffffffU &&
+			    bpf_map_lookup_elem(&hidden_pids, &v))
+				return 1;
+			if (ch == 0)
+				return 0;
+			v = 0;
+			digits = 0;
+			ok = 1;
+		} else if (ch >= '0' && ch <= '9') {
+			if (digits < 10) {
+				v = v * 10 + (ch - '0');
+				digits++;
+			} else {
+				ok = 0;
+				digits = 10;
+			}
+		} else {
+			ok = 0;
+		}
+	}
+	return 0;
+}
+
+static __always_inline int match_proc_path(const char *path, int is_procfs)
+{
+	if (is_procfs)
+		return match_proc_path_any(path);
+	return match_proc_path_prefix(path);
+}
+
+static __always_inline int task_is_hidden(struct task_struct *p)
+{
+	__u32 tgid, pid;
+
+	if (!p)
+		return 0;
+	tgid = BPF_CORE_READ(p, tgid);
+	if (tgid && bpf_map_lookup_elem(&hidden_pids, &tgid))
+		return 1;
+	pid = BPF_CORE_READ(p, pid);
+	if (pid && pid != tgid && bpf_map_lookup_elem(&hidden_pids, &pid))
+		return 1;
+	return 0;
 }
 
 /* hash of basename (segment after last '/') of d_path output; constant-offset
@@ -182,9 +247,16 @@ int BPF_PROG(hide_file_open, struct file *file)
 		return 0;
 	}
 	bump(2, 1);
-	if (match_proc_path(path)) {
-		bump(3, 1);
-		return -2; /* -ENOENT */
+	{
+		long magic = 0;
+		int is_procfs;
+
+		BPF_CORE_READ_INTO(&magic, file, f_inode, i_sb, s_magic);
+		is_procfs = (magic == PROC_SUPER_MAGIC);
+		if (match_proc_path(path, is_procfs)) {
+			bump(3, 1);
+			return -2; /* -ENOENT */
+		}
 	}
 	if (match_pin_path(path)) {
 		bump(3, 1);
@@ -212,9 +284,16 @@ int BPF_PROG(hide_inode_getattr, const struct path *path)
 		return 0;
 	}
 	bump(6, 1);
-	if (match_proc_path(buf)) {
-		bump(7, 1);
-		return -2; /* -ENOENT */
+	{
+		long magic = 0;
+		int is_procfs;
+
+		BPF_CORE_READ_INTO(&magic, path, dentry, d_sb, s_magic);
+		is_procfs = (magic == PROC_SUPER_MAGIC);
+		if (match_proc_path(buf, is_procfs)) {
+			bump(7, 1);
+			return -2; /* -ENOENT */
+		}
 	}
 	if (match_pin_path(buf)) {
 		bump(7, 1);
@@ -224,5 +303,34 @@ int BPF_PROG(hide_inode_getattr, const struct path *path)
 		bump(9, 1);
 		return -2;
 	}
+	return 0;
+}
+
+SEC("lsm/task_kill")
+int BPF_PROG(hide_task_kill, struct task_struct *p, struct kernel_siginfo *info,
+	     int sig, const struct cred *cred)
+{
+	if (is_daemon())
+		return 0;
+	/* Deny existence probes (kill(pid, 0)) without touching real signals.
+	 * IMPORTANT: never return -ESRCH from this hook. kill_pid_info() in
+	 * kernel/signal.c treats -ESRCH from security_task_kill() as a "pid
+	 * unhashed in between" race and retries forever, spinning in kernel.
+	 * Real signals (SIGTERM/SIGKILL) are allowed so cleanup and
+	 * veilbpf stop still work. */
+	if (sig == 0 && task_is_hidden(p))
+		return -1; /* -EPERM */
+	return 0;
+}
+
+SEC("lsm/ptrace_access_check")
+int BPF_PROG(hide_ptrace_access_check, struct task_struct *child,
+	     unsigned int mode)
+{
+	if (is_daemon())
+		return 0;
+	if (task_is_hidden(child))
+		/* blocks ptrace, process_vm_readv, kcmp and pidfd_getfd */
+		return -1; /* -EPERM */
 	return 0;
 }

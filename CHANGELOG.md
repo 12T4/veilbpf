@@ -3,6 +3,53 @@
 All notable changes to VeilBPF are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.0] - 2026-12-24
+
+### Added
+
+- BPF LSM anti-probing (①):
+  - `lsm/task_kill` denies existence probes (`kill(pid, 0)`) for hidden PIDs
+    with `-EPERM`. Real signals are deliberately allowed so `veilbpf stop` and
+    operators can still terminate hidden processes; returning `-ESRCH` is
+    never done because `kill_pid_info()` in `kernel/signal.c` retries forever
+    on `-ESRCH` from `security_task_kill()` and wedges the kernel.
+  - `lsm/ptrace_access_check` returns `-EPERM` for hidden tasks, blocking
+    `ptrace`, `pidfd_getfd` and related process-inspection syscalls.
+  - `pid_running()` treats `EPERM` from `kill(pid, 0)` as alive so
+    `veilbpf stop`/`status` keep working when the daemon hides itself.
+- Procfs/cgroup/conntrack read filtering (②, ③):
+  - `open`/`openat` kprobe/kretprobe track per-fd file types in `fd_types`
+    (`cgroup.procs`, `cgroup.threads`, `nf_conntrack`, `ip_conntrack`).
+  - `read` extra kprobe/kretprobe + `veilbpf_cg_loop` / `veilbpf_ct_loop`
+    tail-call state machines blank hidden PID lines in `cgroup.procs` /
+    `cgroup.threads` and lines containing a hidden `sport=`/`dport=` port in
+    `/proc/net/nf_conntrack` / `/proc/net/ip_conntrack`; newline bytes are
+    preserved so line counts stay stable.
+  - LSM path matching uses the superblock magic (`PROC_SUPER_MAGIC`) plus a
+    flat component scan, so `/proc` bind mounts/aliases are recognized.
+- Stealth info scrub (④): `kretprobe __x64_sys_bpf` zeroes the
+  `BPF_OBJ_GET_INFO_BY_FD` output buffer for hidden program/map/link/BTF
+  objects instead of returning their metadata.
+- Network hiding (⑤):
+  - `recvmmsg(2)` sock_diag support via `kp_recvmmsg`/`kr_recvmmsg` and a
+    `veilbpf_mm_loop` tail-call state machine (`PROG_MM`) that walks up to 8
+    `mmsghdr` entries and every `SOCK_DIAG_BY_FAMILY` message in each buffer,
+    zeroing `idiag_family` for hidden TCP/UDP ports.
+  - Conntrack text port hiding (see above).
+- Low-trace defaults (⑥): anonymous memfd executable is named `libc.so.6`;
+  daemon comm defaults to `kworker/0:1` (`--comm-alias` / `--no-comm-alias`,
+  config key `comm_alias`); all argv strings are zeroed after startup so
+  `/proc/self/cmdline` reads as NUL bytes (`--no-scrub-args` / `--scrub-args`).
+
+### Changed
+
+- Compat size check lists in `Makefile` and CI include all new sections
+  (`veilbpf_cg_loop`, `veilbpf_ct_loop`, `veilbpf_mm_loop`,
+  `__x64_sys_open`, `__x64_sys_openat`, `__x64_sys_recvmmsg`,
+  `veilbpf_readextra`); all remain < 4096 instructions.
+- `veilbpf status` pin list includes the new probe names.
+- Version bumped to 1.3.0.
+
 ## [1.2.0] - 2026-12-23
 
 ### Added

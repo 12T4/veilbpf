@@ -5,8 +5,8 @@ The following items are welcome contributions, in rough priority order.
 
 ## Near term
 
-- [ ] Further reduce `run` executable traces (custom memfd name, argv scrub,
-      hide `/proc/<pid>/exe` readlink when LSM is active).
+- [x] Further reduce `run` executable traces (custom memfd name, argv scrub,
+      hide `/proc/<pid>/exe` readlink when LSM is active). (v1.3)
 
 - [ ] Add a privileged VM-based test harness (QEMU/KVM or GitHub self-hosted
       runner) that boots multiple kernels (4.19, 5.4, 5.10, 6.x) and runs the
