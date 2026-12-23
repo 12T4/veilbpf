@@ -1,0 +1,34 @@
+# veilbpf configuration (place at /etc/veilbpf/veilbpf.conf)
+#
+# Lists may be separated by commas and/or spaces.
+# Changes are applied live with: kill -HUP $(cat /run/veilbpf.pid)
+
+# Process IDs to hide (their /proc/<pid> entries disappear).
+# hide_pid = 1234, 5678
+
+# Process names (comm, max 15 chars) to hide. The daemon rescans /proc every
+# 500 ms and follows newly started matching processes.
+# hide_comm = my_agent
+
+# Basenames hidden from directory listings (getdents64) and, when the BPF LSM
+# companion is active, from open(2)/stat(2) as well.
+# hide_name = agent.bin, secret.txt
+
+# TCP/UDP ports hidden from /proc/net/{tcp,tcp6,udp,udp6} and from ss
+# (sock_diag netlink). A line/entry is hidden when either local or remote port
+# matches.
+# hide_port = 4444
+
+# Hide descendants (children) of hidden/matched processes.
+hide_children = yes
+
+# Hide the veilbpf daemon itself.
+hide_self = yes
+
+# Pin BPF links and helper maps in bpffs so hiding survives a daemon crash or
+# SIGKILL, and auto-start on boot via the systemd unit (Restart=always).
+pin = yes
+
+# bpffs directory for pins. Keep the default if you want `veilbpf stop` to be
+# able to clean up after a crashed daemon.
+pin_dir = /sys/fs/bpf/veilbpf

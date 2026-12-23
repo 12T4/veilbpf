@@ -1,0 +1,14 @@
+# build artifacts
+/build/
+*.o
+*.d
+/veilbpf
+/veilbpf-static
+
+# editor / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*~

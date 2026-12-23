@@ -1,0 +1,109 @@
+# VeilBPF Architecture
+
+VeilBPF is a single-binary eBPF visibility-control daemon for authorized Linux
+x86_64 red-team/blue-team exercises. It hides selected processes, files, and
+network sockets from common inspection tools and keeps hiding in place across
+daemon crashes.
+
+## Components
+
+```
+veilbpf/
+├── bpf/veilbpf.bpf.c       generic hiding programs (getdents/read/netlink)
+├── bpf/veilbpf_lsm.bpf.c   optional BPF LSM companion (direct-path hiding)
+├── src/loader.c            libbpf loader, variant selection, attach/pin, hot reload
+├── src/daemon.c            /proc process resolution, signalfd loop, stop/status
+├── src/install.c           systemd, grub lsm=, doctor, install/uninstall
+├── src/config.c            key=value config parser and template
+└── src/main.c              CLI entry point
+```
+
+## Hooking layers
+
+| Layer | Hook | Mechanism |
+|-------|------|-----------|
+| Process listing | `kprobe/kretprobe __x64_sys_getdents64` | merge a hidden dirent's `d_reclen` into the previous visible record so the entry disappears from the buffer returned to user space |
+| Direct `/proc/<pid>` | `lsm/file_open`, `lsm/inode_getattr` | parse `/proc/<digits>[/...]` from `bpf_d_path`, return `-ENOENT` for hidden PIDs |
+| File listing | `getdents64` loop | hash basename with `h = h*131 + c` (48 bytes; 16 bytes in compat build) and look it up in the `names` map |
+| Direct hidden files | `lsm/file_open`, `lsm/inode_getattr` | basename hash lookup, return `-ENOENT` |
+| `/proc/net/{tcp,tcp6,udp,udp6}` | `kprobe/kretprobe __x64_sys_read` | scan the user buffer after read(2) returns; blank whole lines matching `:<PORT> ` (4 uppercase hex + space) |
+| `ss` / sock_diag | `kprobe/kretprobe __x64_sys_recvfrom` and `__x64_sys_recvmsg` | walk netlink messages, zero `inet_diag_msg.idiag_family` for matching ports so iproute2 drops them |
+
+## Tail-call state machines and kernel variants
+
+Kernel BPF programs must not contain unbounded loops on the supported baseline
+(no `bpf_loop` before 5.17, no verifier bounded loops before 5.3). VeilBPF
+therefore uses `BPF_PROG_ARRAY` tail calls: each loop program processes a
+compile-time number of records/bytes (`GD_CHUNK`, `RD_CHUNK`, `NL_CHUNK`),
+increments a `rounds` counter and tail-calls itself until `MAX_ROUNDS`.
+
+Three embedded variants are built from the same source:
+
+- `full` (kernel >= 5.10): parser helpers are BPF-to-BPF subprograms (`noinline`),
+  large chunks (`GD=256`, `RD=1024`, `NL=512`). One chain covers ~7680 dirents,
+  ~30 KB of text, or ~15360 netlink messages.
+- `compact` (>= 5.10 fallback): same structure with small chunks (`48/128/64`)
+  and one extra read kretprobe.
+- `compat` (4.17 .. 5.9): before 5.10 the verifier rejects
+  `tail_calls are not allowed in programs with bpf-to-bpf calls`; this variant
+  is fully inlined (`NO_SUBPROG`), hashes only the first 16 bytes of names
+  (`NAME_HASH_CHUNKS=1`), and stays under the legacy 4096-instruction limit.
+
+On load, VeilBPF picks `compat` for kernels below 5.10 and otherwise tries
+`full`, falling back to `compact` and then `compat` if the verifier rejects a
+variant.
+
+## Multiple kretprobe instances
+
+Stock tail-call chains are limited (~32 calls per program invocation). To get
+more coverage on the compact/compat builds, VeilBPF attaches several kretprobe
+instances to the same function (`__x64_sys_read`, `__x64_sys_getdents64`):
+
+- The first instance saves the syscall arguments/return value and creates a
+  per-task state entry (`rd_state`/`gd_state`).
+- When a chain hits `MAX_ROUNDS` it leaves the state in place; the next
+  kretprobe instance resets `rounds` to zero and resumes scanning from the
+  saved offset.
+- When the scan finishes (`stop`) it deletes the state; the kprobe entry
+  deletes any stale state left by a truncated previous call.
+
+## Read-path gating
+
+Hiding lines in `/proc/net/tcp` by scanning every `read()` buffer would rewrite
+arbitrary files containing `:XXXX ` text. VeilBPF therefore only scans a buffer
+when it is one of:
+
+1. the first read of a `/proc/net/{tcp,tcp6,udp,udp6}` table: return length
+   >= 18 and the first 18 bytes equal `"  sl  local_address"`;
+2. a continuation read on the same task and file descriptor, tracked in the
+   `rd_open` map (cleared on read returning 0/error).
+
+Everything else is left untouched.
+
+## Daemon and persistence
+
+- The daemon resolves `hide_comm`/`hide_children` by scanning `/proc` every
+  500 ms, and stores resulting PIDs in `hidden_pids` maps (main + LSM).
+- `cfg[2]` stores the daemon's own tgid; all filters bypass it so the daemon
+  can still scan `/proc`, read its config, and report status.
+- `hide_self` adds the daemon PID to the hidden process set.
+- `SIGHUP` re-reads the config and diffs name hashes, port keys and PID maps.
+
+### bpffs pinning pitfall
+
+Pinning only the attached links is not sufficient for crash survival. The
+kernel clears `BPF_MAP_TYPE_PROG_ARRAY` entries when the map's last user-space
+reference disappears, which unloads the tail-call loop programs (while pinned
+kprobe/LSM hooks stay alive, causing confusing partial hiding). VeilBPF
+therefore pins the `progs` map itself (`/sys/fs/bpf/veilbpf/progs`) together
+with the links and stats map. On restart, stale pins are unlinked before
+loading a fresh object.
+
+## LSM companion and boot parameters
+
+The LSM object (`bpf/veilbpf_lsm.bpf.c`) uses `bpf_d_path()` and CO-RE from
+`bpf/vmlinux.h`. It is loaded only when kernel BTF exists and `bpf` is in
+`/sys/kernel/security/lsm`. `veilbpf lsm-enable` reads the active LSM list,
+appends `bpf` (preserving distribution-specific order), edits
+`/etc/default/grub` (backing it up first), and runs `update-grub` or
+`grub2-mkconfig` with the right output path for common distributions.
